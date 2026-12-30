@@ -1,17 +1,17 @@
 {
   "format": 1,
   "restore": {
-    "C:\\Users\\LoganOS\\StraftatRoundsMod\\StraftatRM\\StraftatRM.csproj": {}
+    "C:\\Dev\\StraftatRM\\StraftatRM.csproj": {}
   },
   "projects": {
-    "C:\\Users\\LoganOS\\StraftatRoundsMod\\StraftatRM\\StraftatRM.csproj": {
+    "C:\\Dev\\StraftatRM\\StraftatRM.csproj": {
       "version": "1.0.0",
       "restore": {
-        "projectUniqueName": "C:\\Users\\LoganOS\\StraftatRoundsMod\\StraftatRM\\StraftatRM.csproj",
+        "projectUniqueName": "C:\\Dev\\StraftatRM\\StraftatRM.csproj",
         "projectName": "StraftatRM",
-        "projectPath": "C:\\Users\\LoganOS\\StraftatRoundsMod\\StraftatRM\\StraftatRM.csproj",
+        "projectPath": "C:\\Dev\\StraftatRM\\StraftatRM.csproj",
         "packagesPath": "C:\\Users\\LoganOS\\.nuget\\packages\\",
-        "outputPath": "C:\\Users\\LoganOS\\StraftatRoundsMod\\StraftatRM\\obj\\",
+        "outputPath": "C:\\Dev\\StraftatRM\\obj\\",
         "projectStyle": "PackageReference",
         "configFilePaths": [
           "C:\\Users\\LoganOS\\AppData\\Roaming\\NuGet\\NuGet.Config"

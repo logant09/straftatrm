@@ -1,4 +1,4 @@
-﻿using BepInEx;
+using BepInEx;
 using HarmonyLib;
 using UnityEngine;
 using UnityEngine.UI;
@@ -1245,7 +1245,7 @@ namespace StraftatRoundsMod
         }
     }
 
-    [HarmonyPatch(typeof(GameManager), "PlayerDied", typeof(int))]
+    [HarmonyPatch(typeof(GameManager), "PlayerDied", typeof(int), typeof(uint))]
     public class KillerEffectsPatch
     {
         static void Postfix(GameManager __instance, int playerId)

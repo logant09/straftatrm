@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("StraftatRM")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+f078c0f7f71b6e14558ee629c3b4c14133736c2d")]
 [assembly: System.Reflection.AssemblyProductAttribute("StraftatRM")]
 [assembly: System.Reflection.AssemblyTitleAttribute("StraftatRM")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
