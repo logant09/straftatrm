@@ -1,6 +1,8 @@
 using BepInEx;
 using HarmonyLib;
 using UnityEngine;
+using UnityEngine.Networking;
+using UnityEngine.Rendering;
 using UnityEngine.UI;
 using UnityEngine.SceneManagement;
 using System.Collections;
@@ -35,22 +37,22 @@ namespace StraftatRoundsMod
 
     public class StraftatPlayerStats
     {
-        public float maxHealthBonusPercent = 0.0f;
-        public float speedBonusPercent = 0.0f;
-        public float damageBonusPercent = 0.0f;
-        public float fireRateBonusPercent = 0.0f;
-        public float reloadSpeedBonusPercent = 0.0f;
-        public float meleeSpeedBonusPercent = 0.0f;
-        public float meleeDamageBonusPercent = 0.0f;
-        
-        public float jumpBonusPercent = 0.0f;
-        public float recoilBonusPercent = 0.0f;
-        public float ammoBonusPercent = 0.0f;
-        public float knockbackTakenPercent = 0.0f;
-        public float explosiveDamageTakenPercent = 0.0f;
-        public float headshotBonusPercent = 0.0f;
-        public float sniperDamageBonusPercent = 0.0f;
-        public float runAndGunDamageBonusPercent = 0.0f;
+        public float maxHealthMultiplier = 1.0f;
+        public float speedMultiplier = 1.0f;
+        public float damageMultiplier = 1.0f;
+        public float fireRateMultiplier = 1.0f;
+        public float reloadSpeedMultiplier = 1.0f;
+        public float meleeSpeedMultiplier = 1.0f;
+        public float meleeDamageMultiplier = 1.0f;
+
+        public float jumpMultiplier = 1.0f;
+        public float recoilMultiplier = 1.0f;
+        public float ammoMultiplier = 1.0f;
+        public float knockbackTakenMultiplier = 1.0f;
+        public float explosiveDamageTakenMultiplier = 1.0f;
+        public float headshotMultiplier = 1.0f;
+        public float sniperDamageMultiplier = 1.0f;
+        public float runAndGunDamageMultiplier = 1.0f;
         public float lifestealPercent = 0.0f;
 
         public int extraWallJumps = 0;
@@ -91,14 +93,22 @@ namespace StraftatRoundsMod
         public float growingPowerTimer = 0f;
         public float frozenTimer = 0f; // Freezing Strikes Timer
         public float reactiveArmorSlowTimer = 0f; // Reactive Armor self-slow
+        public float goblinCrouchTimer = 0f; // Goblin continuous crouch-walk timer
         public int growingPowerStacks = 0;
         public float roundTimer = 0f;
+        public bool predatorTriggered = false;
 
         public bool baseStatsRecorded = false;
         public float baseWalkSpeed;
         public float baseSprintSpeed;
         public float baseCrouchSpeed;
+        public float baseAirSpeed;
+        public float baseSprintAirSpeed;
+        public float baseWalkSlideImpulsion;
+        public float baseSprintSlideImpulsion;
         public float baseJumpForce;
+
+        public List<int> acquiredCards = new List<int>();
     }
 
     public class WeaponBaseStats
@@ -112,9 +122,70 @@ namespace StraftatRoundsMod
         public bool ammoBuffed;
     }
 
+    public class PredatorOverlayCamera : MonoBehaviour
+    {
+        public Material? XrayMaterial;
+        public int LocalPlayerId = -1;
+        public int LocalTeamId = -1;
+        private Mesh? bakedMesh;
+
+        private void OnPostRender()
+        {
+            if (XrayMaterial == null || LocalPlayerId == -1) return;
+
+            if (bakedMesh == null)
+            {
+                bakedMesh = new Mesh();
+                bakedMesh.hideFlags = HideFlags.HideAndDontSave;
+            }
+
+            PlayerValues[] allBodies = UnityEngine.Object.FindObjectsOfType<PlayerValues>();
+            if (allBodies == null || allBodies.Length == 0) return;
+
+            XrayMaterial.SetPass(0);
+
+            foreach (PlayerValues pv in allBodies)
+            {
+                if (pv == null) continue;
+                ClientInstance? client = pv.sync___get_value_playerClient();
+                if (client == null || client.PlayerId == LocalPlayerId) continue;
+
+                if (ScoreManager.Instance != null && LocalTeamId != -1 && ScoreManager.Instance.GetTeamId(client.PlayerId) == LocalTeamId)
+                    continue;
+
+                PlayerHealth? ph = pv.GetComponent<PlayerHealth>();
+                if (ph == null || ph.sync___get_value_isKilled() || ph.sync___get_value_health() <= 0f) continue;
+                if (ph.graphics == null || !ph.graphics.activeInHierarchy) continue;
+
+                SkinnedMeshRenderer[] renderers = ph.graphics.GetComponentsInChildren<SkinnedMeshRenderer>(false);
+                foreach (SkinnedMeshRenderer smr in renderers)
+                {
+                    if (smr == null || !smr.enabled || !smr.gameObject.activeInHierarchy) continue;
+
+                    smr.BakeMesh(bakedMesh);
+                    Matrix4x4 matrix = Matrix4x4.TRS(smr.transform.position, smr.transform.rotation, Vector3.one);
+                    int subCount = bakedMesh.subMeshCount;
+                    for (int sub = 0; sub < subCount; sub++)
+                    {
+                        Graphics.DrawMeshNow(bakedMesh, matrix, sub);
+                    }
+                }
+            }
+        }
+
+        private void OnDestroy()
+        {
+            if (bakedMesh != null)
+            {
+                Destroy(bakedMesh);
+                bakedMesh = null;
+            }
+        }
+    }
+
     public class ModCoroutineHost : MonoBehaviour
     {
-        private static ModCoroutineHost _instance;
+        private static ModCoroutineHost? _instance;
         public static ModCoroutineHost Instance
         {
             get
@@ -122,10 +193,35 @@ namespace StraftatRoundsMod
                 if (_instance == null)
                 {
                     GameObject go = new GameObject("StraftatModCoroutineHost");
+                    go.hideFlags = HideFlags.HideAndDontSave;
                     DontDestroyOnLoad(go);
                     _instance = go.AddComponent<ModCoroutineHost>();
                 }
                 return _instance;
+            }
+        }
+
+        private void Update()
+        {
+            if (!object.ReferenceEquals(Plugin.Instance, null))
+            {
+                Plugin.Instance.HandleUpdate();
+            }
+        }
+
+        private void LateUpdate()
+        {
+            if (!object.ReferenceEquals(Plugin.Instance, null))
+            {
+                Plugin.Instance.HandleLateUpdate();
+            }
+        }
+
+        private void OnGUI()
+        {
+            if (!object.ReferenceEquals(Plugin.Instance, null))
+            {
+                Plugin.Instance.HandleOnGUI();
             }
         }
     }
@@ -155,7 +251,7 @@ namespace StraftatRoundsMod
         {
             { 1, new UpgradeData("TRIUMPH", "Heal 100 HP on kill.", CardRarity.UltraRare, CardCategory.Support) },
             { 2, new UpgradeData("TANK", "+50% Max Health.", CardRarity.MediumRare, CardCategory.Defense) },
-            { 3, new UpgradeData("MOBILE", "+50% Movement Speed.", CardRarity.Rare, CardCategory.Movement) },
+            { 3, new UpgradeData("MOBILE", "+25% Movement Speed & +1 Wall Jump.", CardRarity.Rare, CardCategory.Movement) },
             { 4, new UpgradeData("TRIGGER HAPPY", "+50% Fire Rate.", CardRarity.Rare, CardCategory.Damage) },
             { 5, new UpgradeData("HEAVY BARREL", "+50% Weapon Damage.", CardRarity.Rare, CardCategory.Damage) },
             { 6, new UpgradeData("FEATHERWEIGHT", "Increased Jump Height & +1 Wall Jump.", CardRarity.MediumRare, CardCategory.Movement) },
@@ -163,33 +259,33 @@ namespace StraftatRoundsMod
             { 8, new UpgradeData("SURGEON", "+50% Melee Damage, -50% Recoil and Spread.", CardRarity.MediumRare, CardCategory.Damage) },
             { 9, new UpgradeData("VAMPIRE", "Lifesteal: Heal 20% of damage dealt.", CardRarity.GigaRare, CardCategory.Support) },
             { 10, new UpgradeData("SPRAY 'N PRAY", "+60% Fire Rate, +100% Recoil and Spread.", CardRarity.MediumRare, CardCategory.Damage) },
-            { 11, new UpgradeData("JUGGERNAUT", "+125% Max Health, -25% Movement Speed, -50% Damage.", CardRarity.GigaRare, CardCategory.Defense) },
-            { 12, new UpgradeData("RABBIT", "-50% Max Health, +100% Movement Speed.", CardRarity.GigaRare, CardCategory.Movement) },
+            { 11, new UpgradeData("JUGGERNAUT", "+125% Max Health, -25% Movement Speed, -30% Damage.", CardRarity.GigaRare, CardCategory.Defense) },
+            { 12, new UpgradeData("RABBIT", "-50% Max Health, +60% Movement Speed.", CardRarity.MediumRare, CardCategory.Movement) },
             { 13, new UpgradeData("GLASS CANNON", "-50% Max Health, +100% Weapon Damage.", CardRarity.GigaRare, CardCategory.Damage) },
-            { 14, new UpgradeData("TASTE OF BLOOD", "Dealing damage increases Move Speed and Fire Rate by 25% for 3s.", CardRarity.GigaRare, CardCategory.Damage) },
-            { 15, new UpgradeData("LEAD BOOTS", "Jump height halved. Take half knockback. +25% Health.", CardRarity.MediumRare, CardCategory.Defense) },
+            { 14, new UpgradeData("TASTE OF BLOOD", "Dealing damage increases Move Speed and Fire Rate by 50% for 4s.", CardRarity.GigaRare, CardCategory.Damage) },
+            { 15, new UpgradeData("LEAD BOOTS", "Jump height halved. Take half knockback. +50% Max Health.", CardRarity.MediumRare, CardCategory.Defense) },
             { 16, new UpgradeData("SCAVENGER", "Heal 25 HP when picking up a map weapon.", CardRarity.Rare, CardCategory.Support) },
             { 17, new UpgradeData("TITANIC PACT", "+200% Health. 150% max health is divided among enemies.", CardRarity.UltraRare, CardCategory.Defense) },
-            { 18, new UpgradeData("REACTIVE ARMOR", "+100% Max Health. Taking damage has a chance to explode (Slows you by 50% for 2s).", CardRarity.GigaRare, CardCategory.Explosives) },
+            { 18, new UpgradeData("REACTIVE ARMOR", "+40% Max Health. Taking damage has a chance to explode (Slows you by 50% for 2s).", CardRarity.GigaRare, CardCategory.Explosives) },
             { 19, new UpgradeData("BUBBLE WRAP", "Take +50% Knockback and -25% Explosive Damage.", CardRarity.Rare, CardCategory.Defense) },
             { 20, new UpgradeData("ROCKET JUMP", "Jumping has a chance to shoot a rocket straight down.", CardRarity.GigaRare, CardCategory.Explosives) },
             { 21, new UpgradeData("QUICK HANDS", "+50% Melee Attack Speed.", CardRarity.MediumRare, CardCategory.Support) },
             { 22, new UpgradeData("FREEZING STRIKES", "Attacks slow enemies for 2s (x0.75 Move Speed).", CardRarity.GigaRare, CardCategory.Support) },
             { 23, new UpgradeData("LAST STAND", "+50% Move Speed and Fire Rate when below 25% Max HP.", CardRarity.MediumRare, CardCategory.Damage) },
-            { 24, new UpgradeData("GOBLIN", "When crouched: +200% Move Speed, +25% Damage.", CardRarity.UltraRare, CardCategory.Movement) },
-            { 25, new UpgradeData("STALWART DEFENDER", "+100% Max Health, -50% Damage.", CardRarity.MediumRare, CardCategory.Defense) },
-            { 26, new UpgradeData("SHADOW ASSASSIN", "On kill: Go invisible and gain +200% Move Speed for 3s.", CardRarity.UltraRare, CardCategory.Movement) },
+            { 24, new UpgradeData("GOBLIN", "After crouch walking for 3s: +200% Move Speed, +25% Damage & Fire Rate.", CardRarity.GigaRare, CardCategory.Movement) },
+            { 25, new UpgradeData("STALWART DEFENDER", "+100% Max Health, -25% Damage.", CardRarity.MediumRare, CardCategory.Defense) },
+            { 26, new UpgradeData("SHADOW ASSASSIN", "On kill: Go invisible and gain +100% Move Speed for 5s.", CardRarity.UltraRare, CardCategory.Movement) },
             { 27, new UpgradeData("SPEED DEMON", "Deal bonus damage based on how fast you move (Works above 10 speed).", CardRarity.GigaRare, CardCategory.Damage) },
             { 28, new UpgradeData("BOMBARDMENT", "Jumping throws a grenade in a random direction.", CardRarity.UltraRare, CardCategory.Explosives) },
             { 29, new UpgradeData("PLATE ARMOR", "First instance of damage you take each round is nullified.", CardRarity.GigaRare, CardCategory.Defense) },
             { 30, new UpgradeData("MINE LAYER", "Chance to lay a proximity mine when sliding.", CardRarity.GigaRare, CardCategory.Explosives) },
             { 31, new UpgradeData("EXPLOSIVE BULLETS", "Shooting has a chance to throw a grenade.", CardRarity.UltraRare, CardCategory.Explosives) },
-            { 32, new UpgradeData("DEMONIC PACT", "+100% Damage, but lose 5 HP every second.", CardRarity.UltraRare, CardCategory.Damage) },
-            { 33, new UpgradeData("PHOENIX", "Respawn once on death with 50% Max HP (5s delay).", CardRarity.UltraRare, CardCategory.Defense) },
-            { 34, new UpgradeData("PREDATOR", "30s into the round: +100% Move Speed & Enemy Outlines.", CardRarity.GigaRare, CardCategory.Movement) },
-            { 35, new UpgradeData("TOM CLANCY", "+60% Damage when leaning.", CardRarity.Rare, CardCategory.Damage) },
-            { 36, new UpgradeData("GROWING POWER", "Every 15s, gain a stacking 15% Damage, Move Speed, and Fire Rate.", CardRarity.UltraRare, CardCategory.Support) },
-            { 37, new UpgradeData("HEAD START", "+100% Move Speed for the first 10s of the round.", CardRarity.GigaRare, CardCategory.Movement) },
+            { 32, new UpgradeData("DEMONIC PACT", "+100% Damage, but lose 5% base HP every second.", CardRarity.UltraRare, CardCategory.Damage) },
+            { 33, new UpgradeData("PHOENIX", "Respawn once on death with 40% Max HP (3s delay).", CardRarity.UltraRare, CardCategory.Defense) },
+            { 34, new UpgradeData("PREDATOR", "15s into the round: +20% Move Speed & Enemy Outlines.", CardRarity.UltraRare, CardCategory.Movement) },
+            { 35, new UpgradeData("TOM CLANCY", "+35% Damage when leaning.", CardRarity.Rare, CardCategory.Damage) },
+            { 36, new UpgradeData("GROWING POWER", "Every 8s, gain a stacking 15% Damage, Move Speed, and Fire Rate.", CardRarity.UltraRare, CardCategory.Support) },
+            { 37, new UpgradeData("HEAD START", "+50% Move Speed for the first 10s of the round.", CardRarity.MediumRare, CardCategory.Movement) },
             { 38, new UpgradeData("LOADOUT: TASER", "Start the round with a Taser.", CardRarity.Rare, CardCategory.StartingWeapon) },
             { 39, new UpgradeData("LOADOUT: STUN GRENADE", "Start the round with Stun Grenades.", CardRarity.Rare, CardCategory.StartingWeapon) },
             { 40, new UpgradeData("LOADOUT: STUN MINE", "Start the round with Stun Mines.", CardRarity.Rare, CardCategory.StartingWeapon) },
@@ -198,10 +294,57 @@ namespace StraftatRoundsMod
             { 43, new UpgradeData("LOADOUT: AP MINE", "Start the round with AP Mines.", CardRarity.MediumRare, CardCategory.StartingWeapon) },
             { 44, new UpgradeData("LOADOUT: PROXIMITY MINE", "Start the round with Proximity Mines.", CardRarity.Rare, CardCategory.StartingWeapon) },
             { 45, new UpgradeData("LOADOUT: SUICIDE BOMBER", "Start with a Gland Grenade that deals 75% less self-damage.", CardRarity.GigaRare, CardCategory.StartingWeapon) },
-            { 46, new UpgradeData("SNIPER", "+100% Damage when standing perfectly still.", CardRarity.Rare, CardCategory.Damage) }
+            { 46, new UpgradeData("SNIPER", "+60% Damage when standing perfectly still.", CardRarity.Rare, CardCategory.Damage) }
         };
 
         public static AssetBundle? ModAssets;
+
+        // Card overlay UI state (F2 toggle)
+        private bool showCardOverlay = false;
+        private Vector2 cardOverlayScroll = Vector2.zero;
+
+#if DEBUG
+        // Dev-only debug card granter window state (F8 toggle)
+        public static bool IsDebugWindowOpen { get; private set; } = false;
+        private Rect debugWindowRect = new Rect(40f, 40f, 560f, 640f);
+        private Vector2 debugWindowScroll = Vector2.zero;
+        private string debugSearchFilter = "";
+        private string debugStatusMessage = "";
+        private const int DEBUG_WINDOW_ID = 8675310;
+#else
+        public static bool IsDebugWindowOpen => false;
+#endif
+
+        // Predator wallhack & Shadow Assassin cloak state
+        private static readonly FieldInfo? playerSetupFpArmsField = AccessTools.Field(typeof(PlayerSetup), "fpArms");
+
+        private Camera? predatorOverlayCam;
+        private PredatorOverlayCamera? predatorOverlayRenderer;
+        private Camera? predatorAttachedCam;
+        private Material? predatorXrayMat;
+        private float predatorGrayscaleBlend = 0f;
+        private static AudioClip? predatorListenClip;
+        private static AudioClip? predatorFocusClip;
+        private static bool predatorClipsLoading = false;
+
+        private Material? shadowGhostMat;
+        private Material? shadowFpGhostMat;
+        private struct CloakBackup
+        {
+            public Material[] Materials;
+            public ShadowCastingMode ShadowMode;
+        }
+        private readonly Dictionary<Renderer, CloakBackup> shadowCloakBackups = new Dictionary<Renderer, CloakBackup>();
+
+        // Lazy-initialized IMGUI styles
+        private Texture2D? overlayBgTex;
+        private Texture2D? cardBgTex;
+        private GUIStyle? overlayBoxStyle;
+        private GUIStyle? cardBoxStyle;
+        private GUIStyle? headerStyle;
+        private GUIStyle? cardTitleStyle;
+        private GUIStyle? cardDescStyle;
+        private GUIStyle? emptyStyle;
 
         private void Awake()
         {
@@ -229,6 +372,16 @@ namespace StraftatRoundsMod
 
         private void OnSceneLoaded(Scene scene, LoadSceneMode mode)
         {
+            if (scene.name != "EmptyScene")
+            {
+                _ = ModCoroutineHost.Instance;
+                if (!predatorClipsLoading)
+                {
+                    predatorClipsLoading = true;
+                    ModCoroutineHost.Instance.StartCoroutine(LoadPredatorAudioClips());
+                }
+            }
+
             if (!hasRegisteredMycelium && scene.name != "EmptyScene")
             {
                 hasRegisteredMycelium = true;
@@ -242,6 +395,13 @@ namespace StraftatRoundsMod
                 BaseGunStats.Clear();
                 buffedBodies.Clear();
                 draftsPending = 0;
+                showCardOverlay = false;
+                ClearPredatorWallhacks();
+                predatorGrayscaleBlend = 0f;
+                CleanupShadowCloaks();
+#if DEBUG
+                if (IsDebugWindowOpen) SetDebugWindowOpen(false);
+#endif
                 if (currentUpgradeUI != null) Destroy(currentUpgradeUI);
             }
         }
@@ -334,6 +494,117 @@ namespace StraftatRoundsMod
                 ProcessUpgrade(upgradeId, playerId);
                 MyceliumNetwork.RPC(MOD_ID, nameof(RPC_SyncUpgradeToClients), ReliableType.Reliable, upgradeId, playerId);
                 buffedBodies.Clear();
+            }
+        }
+
+        private IEnumerator LoadPredatorAudioClips()
+        {
+            string pluginDir = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location) ?? "";
+
+            string listenPath = Path.Combine(pluginDir, "predator_listen.ogg");
+            if (File.Exists(listenPath))
+            {
+                using (UnityWebRequest req = UnityWebRequestMultimedia.GetAudioClip(new System.Uri(listenPath).AbsoluteUri, AudioType.OGGVORBIS))
+                {
+                    yield return req.SendWebRequest();
+                    if (req.result == UnityWebRequest.Result.Success)
+                    {
+                        predatorListenClip = DownloadHandlerAudioClip.GetContent(req);
+                        Logger.LogInfo("[Predator] Loaded predator_listen.ogg");
+                    }
+                    else
+                    {
+                        Logger.LogWarning($"[Predator] Failed to load predator_listen.ogg: {req.error}");
+                    }
+                }
+            }
+            else
+            {
+                Logger.LogWarning($"[Predator] Missing audio file: {listenPath}");
+            }
+
+            string focusPath = Path.Combine(pluginDir, "predator_focus.ogg");
+            if (File.Exists(focusPath))
+            {
+                using (UnityWebRequest req = UnityWebRequestMultimedia.GetAudioClip(new System.Uri(focusPath).AbsoluteUri, AudioType.OGGVORBIS))
+                {
+                    yield return req.SendWebRequest();
+                    if (req.result == UnityWebRequest.Result.Success)
+                    {
+                        predatorFocusClip = DownloadHandlerAudioClip.GetContent(req);
+                        Logger.LogInfo("[Predator] Loaded predator_focus.ogg");
+                    }
+                    else
+                    {
+                        Logger.LogWarning($"[Predator] Failed to load predator_focus.ogg: {req.error}");
+                    }
+                }
+            }
+            else
+            {
+                Logger.LogWarning($"[Predator] Missing audio file: {focusPath}");
+            }
+        }
+
+        [CustomRPC]
+        public void RPC_PlayPredatorVoice(int clipIndex)
+        {
+            AudioClip? clip = clipIndex == 0 ? predatorListenClip : predatorFocusClip;
+            if (clip == null) clip = predatorListenClip ?? predatorFocusClip;
+            if (clip == null)
+            {
+                Logger.LogWarning("[Predator] Voiceline clip not loaded; cannot play.");
+                return;
+            }
+
+            GameObject audioObj = new GameObject("PredatorVoiceAudio");
+            AudioSource source = audioObj.AddComponent<AudioSource>();
+            source.clip = clip;
+            source.spatialBlend = 0f;
+            source.volume = 1.0f;
+            source.bypassReverbZones = true;
+            source.Play();
+            Destroy(audioObj, clip.length + 0.25f);
+        }
+
+        [CustomRPC]
+        public void RPC_DebugTriggerShadowAssassin(int playerId)
+        {
+            if (!InstanceFinder.IsServer) return;
+            if (!LobbyStats.ContainsKey(playerId)) LobbyStats[playerId] = new StraftatPlayerStats();
+            StraftatPlayerStats stats = LobbyStats[playerId];
+            int effectiveStacks = Mathf.Max(1, stats.shadowAssassinStacks);
+            stats.shadowAssassinTimer += (5f * effectiveStacks);
+            MyceliumNetwork.RPC(MOD_ID, nameof(RPC_SyncShadowAssassinTimer), ReliableType.Reliable, playerId, stats.shadowAssassinTimer);
+        }
+
+        [CustomRPC]
+        public void RPC_SyncShadowAssassinTimer(int playerId, float timer)
+        {
+            if (!InstanceFinder.IsServer)
+            {
+                if (!LobbyStats.ContainsKey(playerId)) LobbyStats[playerId] = new StraftatPlayerStats();
+                LobbyStats[playerId].shadowAssassinTimer = timer;
+            }
+        }
+
+        [CustomRPC]
+        public void RPC_ClearPlayerCards(int upgradeId, int playerId)
+        {
+            if (InstanceFinder.IsServer)
+            {
+                ProcessClearCards(upgradeId, playerId);
+                MyceliumNetwork.RPC(MOD_ID, nameof(RPC_SyncClearPlayerCards), ReliableType.Reliable, upgradeId, playerId);
+                buffedBodies.Clear();
+            }
+        }
+
+        [CustomRPC]
+        public void RPC_SyncClearPlayerCards(int upgradeId, int playerId)
+        {
+            if (!InstanceFinder.IsServer)
+            {
+                ProcessClearCards(upgradeId, playerId);
             }
         }
 
@@ -531,60 +802,64 @@ namespace StraftatRoundsMod
                 }
 
                 // Trigger your custom explosion method
-                TriggerCustomExplosion(boomPos, attackerObj, 5f, 50f);
+                TriggerCustomExplosion(boomPos, attackerObj, 5f, 6f);
             }
         }
 
-        public static void ProcessUpgrade(int upgradeId, int playerId)
+        public static void ProcessUpgrade(int upgradeId, int playerId, bool isReplay = false)
         {
             if (!LobbyStats.ContainsKey(playerId)) LobbyStats[playerId] = new StraftatPlayerStats();
             StraftatPlayerStats s = LobbyStats[playerId];
+            if (UpgradeDatabase.ContainsKey(upgradeId)) s.acquiredCards.Add(upgradeId);
 
             switch (upgradeId)
             {
                 case 1: s.triumphStacks++; break;
-                case 2: s.maxHealthBonusPercent += 0.50f; break;
-                case 3: s.speedBonusPercent += 0.50f; break;
-                case 4: s.fireRateBonusPercent += 0.50f; break;
-                case 5: s.damageBonusPercent += 0.50f; break;
-                case 6: s.jumpBonusPercent += 0.40f; s.extraWallJumps++; break;
-                case 7: s.ammoBonusPercent += 0.50f; break;
-                case 8: s.meleeDamageBonusPercent += 0.5f; s.recoilBonusPercent -= 0.5f; break;
+                case 2: s.maxHealthMultiplier *= 1.50f; break;
+                case 3: s.speedMultiplier *= 1.25f; s.extraWallJumps++; break;
+                case 4: s.fireRateMultiplier *= 1.50f; break;
+                case 5: s.damageMultiplier *= 1.50f; break;
+                case 6: s.jumpMultiplier *= 1.40f; s.extraWallJumps++; break;
+                case 7: s.ammoMultiplier *= 1.50f; break;
+                case 8: s.meleeDamageMultiplier *= 1.50f; s.recoilMultiplier *= 0.50f; break;
                 case 9: s.lifestealPercent += 0.20f; break;
-                case 10: s.fireRateBonusPercent += 1.0f; s.recoilBonusPercent += 1.0f; break;
-                case 11: s.maxHealthBonusPercent += 1.25f; s.speedBonusPercent -= 0.25f; s.damageBonusPercent -= 0.50f; break;
-                case 12: s.maxHealthBonusPercent -= 0.50f; s.speedBonusPercent += 1.0f; break;
-                case 13: s.maxHealthBonusPercent -= 0.50f; s.damageBonusPercent += 1.00f; break;
+                case 10: s.fireRateMultiplier *= 1.60f; s.recoilMultiplier *= 2.0f; break;
+                case 11: s.maxHealthMultiplier *= 2.25f; s.speedMultiplier *= 0.75f; s.damageMultiplier *= 0.70f; break;
+                case 12: s.maxHealthMultiplier *= 0.50f; s.speedMultiplier *= 1.60f; break;
+                case 13: s.maxHealthMultiplier *= 0.50f; s.damageMultiplier *= 2.0f; break;
                 case 14: s.tasteOfBloodUpgrades++; break;
-                case 15: s.leadBootsUpgrades++; s.maxHealthBonusPercent += 0.25f; break;
+                case 15: s.leadBootsUpgrades++; s.maxHealthMultiplier *= 1.50f; break;
                 case 16: s.scavengerHeal += 25f; break;
                 case 17:
-                    s.maxHealthBonusPercent += 2.0f;
-                    int enemyCount = ClientInstance.playerInstances.Count - 1;
-                    float splitBuff = 0f;
-                    if (enemyCount == 1) splitBuff = 1.50f;
-                    else if (enemyCount == 2) splitBuff = 0.75f;
-                    else if (enemyCount >= 3) splitBuff = 0.50f;
+                    s.maxHealthMultiplier *= 3.0f;
+                    if (!isReplay)
+                    {
+                        int enemyCount = ClientInstance.playerInstances.Count - 1;
+                        float splitBuff = 0f;
+                        if (enemyCount == 1) splitBuff = 1.50f;
+                        else if (enemyCount == 2) splitBuff = 0.75f;
+                        else if (enemyCount >= 3) splitBuff = 0.50f;
 
-                    foreach (var other in LobbyStats) {
-                        if (other.Key != playerId) other.Value.maxHealthBonusPercent += splitBuff;
+                        foreach (var other in LobbyStats) {
+                            if (other.Key != playerId) other.Value.maxHealthMultiplier *= (1.0f + splitBuff);
+                        }
                     }
                     break;
-                case 18: s.reactiveArmorStacks++; s.maxHealthBonusPercent += 1.0f; break;
-                case 19: s.knockbackTakenPercent += 0.50f; s.explosiveDamageTakenPercent -= 0.25f; break;
+                case 18: s.reactiveArmorStacks++; s.maxHealthMultiplier *= 1.40f; break;
+                case 19: s.knockbackTakenMultiplier *= 1.50f; s.explosiveDamageTakenMultiplier *= 0.75f; break;
                 case 20: s.rocketJumpStacks++; break;
-                case 21: s.meleeSpeedBonusPercent += 0.50f; break;
+                case 21: s.meleeSpeedMultiplier *= 1.50f; break;
                 case 22: s.freezingStrikesStacks++; break;
                 case 23: s.lastStandStacks++; break;
                 case 24: s.goblinStacks++; break;
-                case 25: s.maxHealthBonusPercent += 1.00f; s.damageBonusPercent -= 0.50f; break;
+                case 25: s.maxHealthMultiplier *= 2.0f; s.damageMultiplier *= 0.75f; break;
                 case 26: s.shadowAssassinStacks++; break;
                 case 27: s.speedDemonStacks++; break;
                 case 28: s.bombardmentStacks++; break;
                 case 29: s.plateArmorUpgrades++; break;
                 case 30: s.mineLayerStacks++; break;
                 case 31: s.explosiveBulletsStacks++; break;
-                case 32: s.demonicPactStacks++; s.damageBonusPercent += 1.0f; break;
+                case 32: s.demonicPactStacks++; s.damageMultiplier *= 2.0f; break;
                 case 33: s.phoenixUpgrades++; break;
                 case 34: s.predatorStacks++; break;
                 case 35: s.tomClancyStacks++; break;
@@ -598,10 +873,10 @@ namespace StraftatRoundsMod
                 case 43: s.startingWeaponPrefab = "APMine"; s.startingWeaponStacks++; break;
                 case 44: s.startingWeaponPrefab = "ProximityMine"; s.startingWeaponStacks++; break;
                 case 45: s.startingWeaponPrefab = "GlandGrenade"; s.startingWeaponStacks++; break;
-                case 46: s.sniperDamageBonusPercent += 1.0f; break;
+                case 46: s.sniperDamageMultiplier *= 1.60f; break;
             }
 
-            if (ClientInstance.playerInstances.TryGetValue(playerId, out ClientInstance clientInst))
+            if (!isReplay && ClientInstance.playerInstances.TryGetValue(playerId, out ClientInstance clientInst))
             {
                 PlayerManager pm = clientInst.GetComponent<PlayerManager>();
                 if (pm != null && pm.player != null)
@@ -616,11 +891,100 @@ namespace StraftatRoundsMod
             }
         }
 
+        public static void ProcessClearCards(int upgradeId, int playerId)
+        {
+            if (!LobbyStats.TryGetValue(playerId, out StraftatPlayerStats oldStats)) return;
+
+            int removedTitanicCount = 0;
+            List<int> remainingCards;
+
+            if (upgradeId == -1)
+            {
+                removedTitanicCount = oldStats.acquiredCards.Count(id => id == 17);
+                remainingCards = new List<int>();
+            }
+            else
+            {
+                if (upgradeId == 17) removedTitanicCount = oldStats.acquiredCards.Count(id => id == 17);
+                remainingCards = oldStats.acquiredCards.Where(id => id != upgradeId).ToList();
+            }
+
+            if (removedTitanicCount > 0)
+            {
+                int enemyCount = ClientInstance.playerInstances.Count - 1;
+                float splitBuff = 0f;
+                if (enemyCount == 1) splitBuff = 1.50f;
+                else if (enemyCount == 2) splitBuff = 0.75f;
+                else if (enemyCount >= 3) splitBuff = 0.50f;
+
+                foreach (var other in LobbyStats)
+                {
+                    if (other.Key != playerId)
+                    {
+                        other.Value.maxHealthMultiplier /= Mathf.Pow(1.0f + splitBuff, removedTitanicCount);
+                    }
+                }
+            }
+
+            StraftatPlayerStats fresh = new StraftatPlayerStats
+            {
+                baseStatsRecorded = oldStats.baseStatsRecorded,
+                baseWalkSpeed = oldStats.baseWalkSpeed,
+                baseSprintSpeed = oldStats.baseSprintSpeed,
+                baseCrouchSpeed = oldStats.baseCrouchSpeed,
+                baseAirSpeed = oldStats.baseAirSpeed,
+                baseSprintAirSpeed = oldStats.baseSprintAirSpeed,
+                baseWalkSlideImpulsion = oldStats.baseWalkSlideImpulsion,
+                baseSprintSlideImpulsion = oldStats.baseSprintSlideImpulsion,
+                baseJumpForce = oldStats.baseJumpForce,
+                roundTimer = oldStats.roundTimer
+            };
+
+            LobbyStats[playerId] = fresh;
+
+            foreach (int id in remainingCards)
+            {
+                ProcessUpgrade(id, playerId, isReplay: true);
+            }
+
+            fresh.plateArmorActive = fresh.plateArmorUpgrades;
+            fresh.phoenixActive = fresh.phoenixUpgrades;
+
+            if (ClientInstance.playerInstances.TryGetValue(playerId, out ClientInstance clientInst))
+            {
+                PlayerManager pm = clientInst.GetComponent<PlayerManager>();
+                if (pm != null && pm.player != null)
+                {
+                    ApplyStatsToBody(pm.player, fresh);
+                    if (InstanceFinder.IsServer)
+                    {
+                        PlayerHealth ph = pm.player.GetComponent<PlayerHealth>();
+                        if (ph != null) ph.sync___set_value_health(ph.fullHealth, true);
+                    }
+                }
+            }
+        }
+
         public static void ExecuteUnfreeze()
         {
             draftsPending = 0; iAmTheLoser = false;
             if (currentUpgradeUI != null) { Destroy(currentUpgradeUI); currentUpgradeUI = null; }
             Cursor.visible = false; Cursor.lockState = CursorLockMode.Locked;
+        }
+
+        public static bool IsPlayerSliding(FirstPersonController fpc)
+        {
+            return fpc.isSliding
+                || fpc.IsSliding
+                || (fpc.slopeSlideScript != null && fpc.slopeSlideScript.isCrouchSlopeSliding);
+        }
+
+        public static bool IsGoblinActive(FirstPersonController fpc, StraftatPlayerStats stats)
+        {
+            return stats.goblinStacks > 0
+                && stats.goblinCrouchTimer >= 3f
+                && fpc.isCrouching
+                && !IsPlayerSliding(fpc);
         }
 
         public static void ApplyStatsToBody(FirstPersonController fpc, StraftatPlayerStats stats)
@@ -633,38 +997,53 @@ namespace StraftatRoundsMod
                 stats.baseWalkSpeed = fpcTraverse.Field("walkSpeed").GetValue<float>();
                 stats.baseSprintSpeed = fpcTraverse.Field("sprintSpeed").GetValue<float>();
                 stats.baseCrouchSpeed = fpcTraverse.Field("crouchSpeed").GetValue<float>();
+                stats.baseAirSpeed = fpcTraverse.Field("airSpeed").GetValue<float>();
+                stats.baseSprintAirSpeed = fpcTraverse.Field("sprintAirSpeed").GetValue<float>();
+                stats.baseWalkSlideImpulsion = fpcTraverse.Field("walkSlideImpulsion").GetValue<float>();
+                stats.baseSprintSlideImpulsion = fpcTraverse.Field("sprintSlideImpulsion").GetValue<float>();
                 stats.baseJumpForce = fpc.jumpForce;
                 stats.baseStatsRecorded = true;
             }
 
-            float dynamicSpeedBonus = stats.speedBonusPercent;
-            float dynamicJumpBonus = stats.jumpBonusPercent;
+            float currentSpeedMult = stats.speedMultiplier;
 
-            if (stats.headStartStacks > 0 && stats.roundTimer <= 10f) dynamicSpeedBonus += (1.0f * stats.headStartStacks);
-            if (stats.tasteOfBloodTimer > 0) dynamicSpeedBonus += (0.25f * stats.tasteOfBloodUpgrades);
-            if (stats.shadowAssassinTimer > 0) dynamicSpeedBonus += (2.0f * stats.shadowAssassinStacks);
-            if (stats.growingPowerUpgrades > 0) dynamicSpeedBonus += (0.15f * stats.growingPowerStacks * stats.growingPowerUpgrades);
-            if (stats.goblinStacks > 0 && fpc.isCrouching) dynamicSpeedBonus += (2.0f * stats.goblinStacks);
-            if (stats.predatorStacks > 0 && stats.roundTimer > 30f) dynamicSpeedBonus += (1.0f * stats.predatorStacks);
-            if (stats.lastStandStacks > 0 && ph != null && ph.sync___get_value_health() <= (ph.fullHealth * 0.25f)) dynamicSpeedBonus += (0.5f * stats.lastStandStacks);
+            if (stats.headStartStacks > 0 && stats.roundTimer <= 10f) currentSpeedMult *= Mathf.Pow(1.50f, stats.headStartStacks);
+            if (stats.tasteOfBloodTimer > 0) currentSpeedMult *= Mathf.Pow(1.50f, stats.tasteOfBloodUpgrades);
+            if (stats.shadowAssassinTimer > 0) currentSpeedMult *= Mathf.Pow(2.0f, Mathf.Max(1, stats.shadowAssassinStacks));
+            if (stats.growingPowerUpgrades > 0) currentSpeedMult *= Mathf.Pow(1.15f, stats.growingPowerStacks * stats.growingPowerUpgrades);
+            if (IsGoblinActive(fpc, stats)) currentSpeedMult *= Mathf.Pow(3.0f, stats.goblinStacks);
+            if (stats.predatorStacks > 0 && stats.roundTimer > 15f) currentSpeedMult *= Mathf.Pow(1.20f, stats.predatorStacks);
+            if (stats.lastStandStacks > 0 && ph != null && ph.sync___get_value_health() <= (ph.fullHealth * 0.25f)) currentSpeedMult *= Mathf.Pow(1.50f, stats.lastStandStacks);
 
-            float currentSpeedMult = 1.0f + dynamicSpeedBonus;
-            
             // Apply status condition slows
             if (stats.frozenTimer > 0) currentSpeedMult *= 0.75f; 
             if (stats.reactiveArmorSlowTimer > 0) currentSpeedMult *= 0.5f;
 
+            currentSpeedMult = Mathf.Clamp(currentSpeedMult, 0.2f, 6.0f);
+
             fpcTraverse.Field("walkSpeed").SetValue(stats.baseWalkSpeed * currentSpeedMult);
             fpcTraverse.Field("sprintSpeed").SetValue(stats.baseSprintSpeed * currentSpeedMult);
             fpcTraverse.Field("crouchSpeed").SetValue(stats.baseCrouchSpeed * currentSpeedMult);
+            fpcTraverse.Field("airSpeed").SetValue(stats.baseAirSpeed * currentSpeedMult);
+            fpcTraverse.Field("sprintAirSpeed").SetValue(stats.baseSprintAirSpeed * currentSpeedMult);
+            fpcTraverse.Field("walkSlideImpulsion").SetValue(stats.baseWalkSlideImpulsion * currentSpeedMult);
+            fpcTraverse.Field("sprintSlideImpulsion").SetValue(stats.baseSprintSlideImpulsion * currentSpeedMult);
 
             float bootsMultiplier = Mathf.Pow(0.5f, stats.leadBootsUpgrades);
-            fpc.jumpForce = (stats.baseJumpForce * (1.0f + dynamicJumpBonus)) * bootsMultiplier;
-            fpc.maxWallJumps = 1 + stats.extraWallJumps;
+            fpc.jumpForce = (stats.baseJumpForce * stats.jumpMultiplier) * bootsMultiplier;
+
+            int baseWallJumps = 1;
+            PlayerPickup? pickup = fpc.GetComponent<PlayerPickup>();
+            if (pickup != null && pickup.sync___get_value_hasObjectInHand() && pickup.sync___get_value_objInHand() != null)
+            {
+                Weapon? heldWeapon = pickup.sync___get_value_objInHand().GetComponent<Weapon>();
+                if (heldWeapon != null) baseWallJumps = heldWeapon.maxWallJumps;
+            }
+            fpc.maxWallJumps = baseWallJumps + stats.extraWallJumps;
 
             if (ph != null)
             {
-                ph.fullHealth = Mathf.Max(0.04f, 8f * (1.0f + stats.maxHealthBonusPercent));
+                ph.fullHealth = Mathf.Max(0.04f, 8f * stats.maxHealthMultiplier);
             }
         }
 
@@ -700,7 +1079,7 @@ namespace StraftatRoundsMod
                     ClientInstance victimClient = ph.GetComponent<PlayerValues>()?.sync___get_value_playerClient();
                     if (victimClient != null && Plugin.LobbyStats.TryGetValue(victimClient.PlayerId, out StraftatPlayerStats vStats))
                     {
-                        finalDamage *= (1.0f + vStats.explosiveDamageTakenPercent);
+                        finalDamage *= Mathf.Max(0.1f, vStats.explosiveDamageTakenMultiplier);
                     }
 
                     float newHealth = currentHealth - finalDamage;
@@ -729,11 +1108,11 @@ namespace StraftatRoundsMod
             ph.graphics.SetActive(false);
             ph.sync___set_value_health(9999f, true);
 
-            yield return new WaitForSeconds(5f);
+            yield return new WaitForSeconds(3f);
 
             ph.graphics.SetActive(true);
             ph.controller.sync___set_value_canMove(true, true);
-            ph.sync___set_value_health(ph.fullHealth * 0.5f, true);
+            ph.sync___set_value_health(ph.fullHealth * 0.4f, true);
         }
 
         private float GetRarityWeight(CardRarity rarity)
@@ -1027,6 +1406,672 @@ namespace StraftatRoundsMod
             }
         }
 
+        private static int GetLocalPlayerId()
+        {
+            if (ClientInstance.playerInstances == null) return -1;
+            foreach (var kvp in ClientInstance.playerInstances)
+            {
+                if (kvp.Value != null && kvp.Value.IsOwner)
+                {
+                    return kvp.Key;
+                }
+            }
+            return -1;
+        }
+
+        internal void HandleUpdate()
+        {
+            foreach (var stats in LobbyStats.Values)
+            {
+                if (stats.shadowAssassinTimer > 0f)
+                {
+                    stats.shadowAssassinTimer = Mathf.Max(0f, stats.shadowAssassinTimer - Time.deltaTime);
+                }
+            }
+
+            if (UnityEngine.Input.GetKeyDown(KeyCode.F2))
+            {
+                showCardOverlay = !showCardOverlay;
+                Logger.LogInfo($"[UI] Card overlay toggled: {showCardOverlay}");
+            }
+
+#if DEBUG
+            if (UnityEngine.Input.GetKeyDown(KeyCode.F8))
+            {
+                SetDebugWindowOpen(!IsDebugWindowOpen);
+                Logger.LogInfo($"[UI] Debug card granter toggled: {IsDebugWindowOpen}");
+            }
+#endif
+        }
+
+        internal void HandleLateUpdate()
+        {
+            UpdateShadowAssassinVisuals();
+            UpdatePredatorWallhacks();
+        }
+
+        private Material CreateGhostMaterial(Color color)
+        {
+            Shader? shader = Shader.Find("Hidden/Internal-Colored");
+            if (shader == null) shader = Shader.Find("Sprites/Default");
+            Material mat = new Material(shader);
+            mat.hideFlags = HideFlags.HideAndDontSave;
+            mat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+            mat.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+            mat.SetInt("_Cull", (int)CullMode.Back);
+            mat.SetInt("_ZWrite", 0);
+            mat.SetInt("_ZTest", (int)CompareFunction.LessEqual);
+            mat.renderQueue = 3000;
+            mat.color = color;
+            return mat;
+        }
+
+        private void ApplyCloakToRenderer(Renderer r, Material cloakMat, HashSet<Renderer> shouldBeCloaked)
+        {
+            if (r == null) return;
+            shouldBeCloaked.Add(r);
+
+            if (!shadowCloakBackups.ContainsKey(r))
+            {
+                Material[] origMats = r.sharedMaterials;
+                shadowCloakBackups[r] = new CloakBackup
+                {
+                    Materials = origMats,
+                    ShadowMode = r.shadowCastingMode
+                };
+
+                int count = Mathf.Max(1, origMats.Length);
+                Material[] ghostArr = new Material[count];
+                for (int i = 0; i < count; i++) ghostArr[i] = cloakMat;
+                r.sharedMaterials = ghostArr;
+                r.shadowCastingMode = ShadowCastingMode.Off;
+            }
+        }
+
+        private void UpdateShadowAssassinVisuals()
+        {
+            if (shadowGhostMat == null) shadowGhostMat = CreateGhostMaterial(new Color(0.6f, 0.65f, 0.7f, 0.015f));
+            if (shadowFpGhostMat == null) shadowFpGhostMat = CreateGhostMaterial(new Color(0.7f, 0.75f, 0.85f, 0.15f));
+
+            HashSet<Renderer> shouldBeCloaked = new HashSet<Renderer>();
+            PlayerValues[] allBodies = UnityEngine.Object.FindObjectsOfType<PlayerValues>();
+
+            foreach (PlayerValues pv in allBodies)
+            {
+                if (pv == null) continue;
+                ClientInstance? client = pv.sync___get_value_playerClient();
+                if (client == null) continue;
+
+                int pid = client.PlayerId;
+                if (!LobbyStats.TryGetValue(pid, out StraftatPlayerStats stats) || stats.shadowAssassinTimer <= 0f) continue;
+
+                FirstPersonController? fpc = pv.GetComponent<FirstPersonController>();
+                if (fpc == null) continue;
+
+                PlayerHealth? ph = pv.GetComponent<PlayerHealth>();
+                if (ph != null && ph.sync___get_value_isKilled()) continue;
+
+                PlayerSetup? setup = pv.GetComponent<PlayerSetup>();
+
+                if (ph != null && ph.graphics != null)
+                {
+                    foreach (Renderer r in ph.graphics.GetComponentsInChildren<Renderer>(true))
+                    {
+                        ApplyCloakToRenderer(r, shadowGhostMat, shouldBeCloaked);
+                    }
+                }
+
+                if (setup != null && setup.hatToWearPosition != null)
+                {
+                    foreach (Renderer r in setup.hatToWearPosition.GetComponentsInChildren<Renderer>(true))
+                    {
+                        ApplyCloakToRenderer(r, shadowGhostMat, shouldBeCloaked);
+                    }
+                }
+
+                if (fpc.IsOwner && setup != null)
+                {
+                    GameObject[]? fpArmsArr = playerSetupFpArmsField?.GetValue(setup) as GameObject[];
+                    if (fpArmsArr != null)
+                    {
+                        foreach (GameObject go in fpArmsArr)
+                        {
+                            if (go == null) continue;
+                            foreach (Renderer r in go.GetComponentsInChildren<Renderer>(true))
+                            {
+                                ApplyCloakToRenderer(r, shadowFpGhostMat, shouldBeCloaked);
+                            }
+                        }
+                    }
+
+                    if (setup.fpArmsSuits != null)
+                    {
+                        foreach (GameObject go in setup.fpArmsSuits)
+                        {
+                            if (go == null) continue;
+                            foreach (Renderer r in go.GetComponentsInChildren<Renderer>(true))
+                            {
+                                ApplyCloakToRenderer(r, shadowFpGhostMat, shouldBeCloaked);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (shadowCloakBackups.Count > 0)
+            {
+                List<Renderer> toRestore = new List<Renderer>();
+                foreach (var kvp in shadowCloakBackups)
+                {
+                    if (kvp.Key == null || !shouldBeCloaked.Contains(kvp.Key))
+                    {
+                        toRestore.Add(kvp.Key!);
+                    }
+                }
+
+                foreach (Renderer r in toRestore)
+                {
+                    if (r != null)
+                    {
+                        CloakBackup backup = shadowCloakBackups[r];
+                        r.sharedMaterials = backup.Materials;
+                        r.shadowCastingMode = backup.ShadowMode;
+                    }
+                    shadowCloakBackups.Remove(r!);
+                }
+            }
+        }
+
+        private void CleanupShadowCloaks()
+        {
+            foreach (var kvp in shadowCloakBackups)
+            {
+                if (kvp.Key != null)
+                {
+                    kvp.Key.sharedMaterials = kvp.Value.Materials;
+                    kvp.Key.shadowCastingMode = kvp.Value.ShadowMode;
+                }
+            }
+            shadowCloakBackups.Clear();
+        }
+
+        private void UpdatePredatorWallhacks()
+        {
+            int localPid = GetLocalPlayerId();
+            bool isTakeActive = draftsPending <= 0
+                && (PauseManager.Instance == null || !PauseManager.Instance.startRound)
+                && (GameManager.Instance == null || !GameManager.Instance.sync___get_value_roundWasWon());
+
+            bool predatorActive = isTakeActive
+                && localPid != -1
+                && LobbyStats.TryGetValue(localPid, out StraftatPlayerStats localStats)
+                && localStats.predatorStacks > 0
+                && localStats.roundTimer > 15f;
+
+            FirstPersonController? localFpc = null;
+            if (Settings.Instance != null && Settings.Instance.localPlayer != null)
+            {
+                localFpc = Settings.Instance.localPlayer;
+            }
+            else if (localPid != -1 && ClientInstance.playerInstances != null
+                && ClientInstance.playerInstances.TryGetValue(localPid, out ClientInstance localClient)
+                && localClient != null)
+            {
+                PlayerManager? localPm = localClient.GetComponent<PlayerManager>();
+                if (localPm != null) localFpc = localPm.player;
+            }
+
+            Camera? localCam = localFpc != null ? localFpc.playerCamera : null;
+
+            if (predatorActive)
+            {
+                predatorGrayscaleBlend = Mathf.MoveTowards(predatorGrayscaleBlend, 1f, Time.deltaTime * 1.25f);
+            }
+            else
+            {
+                predatorGrayscaleBlend = Mathf.MoveTowards(predatorGrayscaleBlend, 0f, Time.deltaTime * 2.0f);
+            }
+
+            if (localFpc != null && localFpc.colorGrading != null && predatorGrayscaleBlend > 0.001f)
+            {
+                localFpc.colorGrading.saturation.value = Mathf.Lerp(0f, -100f, predatorGrayscaleBlend);
+            }
+
+            if (!predatorActive || localCam == null)
+            {
+                ClearPredatorWallhacks();
+                return;
+            }
+
+            if (predatorXrayMat == null)
+            {
+                Shader? shader = Shader.Find("Hidden/Internal-Colored");
+                if (shader == null) shader = Shader.Find("Sprites/Default");
+                predatorXrayMat = new Material(shader);
+                predatorXrayMat.hideFlags = HideFlags.HideAndDontSave;
+                predatorXrayMat.SetInt("_SrcBlend", (int)BlendMode.SrcAlpha);
+                predatorXrayMat.SetInt("_DstBlend", (int)BlendMode.OneMinusSrcAlpha);
+                predatorXrayMat.SetInt("_Cull", (int)CullMode.Back);
+                predatorXrayMat.SetInt("_ZWrite", 0);
+                predatorXrayMat.SetInt("_ZTest", (int)CompareFunction.Always);
+            }
+
+            Color enemyCol = OutlineHandler.EnemyColor;
+            predatorXrayMat.SetColor("_Color", new Color(enemyCol.r, enemyCol.g, enemyCol.b, 0.55f));
+
+            if (predatorOverlayCam == null || predatorAttachedCam != localCam)
+            {
+                ClearPredatorWallhacks();
+
+                GameObject camObj = new GameObject("StraftatRM_PredatorOverlayCam");
+                camObj.transform.SetParent(localCam.transform, false);
+                camObj.transform.localPosition = Vector3.zero;
+                camObj.transform.localRotation = Quaternion.identity;
+
+                predatorOverlayCam = camObj.AddComponent<Camera>();
+                predatorOverlayCam.clearFlags = CameraClearFlags.Nothing;
+                predatorOverlayCam.cullingMask = 0;
+                predatorOverlayCam.allowHDR = false;
+                predatorOverlayCam.allowMSAA = false;
+                predatorOverlayCam.depth = localCam.depth + 0.5f;
+
+                predatorOverlayRenderer = camObj.AddComponent<PredatorOverlayCamera>();
+                predatorAttachedCam = localCam;
+            }
+
+            predatorOverlayCam.fieldOfView = localCam.fieldOfView;
+            predatorOverlayCam.nearClipPlane = localCam.nearClipPlane;
+            predatorOverlayCam.farClipPlane = localCam.farClipPlane;
+            predatorOverlayCam.depth = localCam.depth + 0.5f;
+            predatorOverlayCam.enabled = true;
+
+            if (predatorOverlayRenderer != null)
+            {
+                predatorOverlayRenderer.XrayMaterial = predatorXrayMat;
+                predatorOverlayRenderer.LocalPlayerId = localPid;
+                predatorOverlayRenderer.LocalTeamId = ScoreManager.Instance != null ? ScoreManager.Instance.GetTeamId(localPid) : -1;
+            }
+        }
+
+        private void ClearPredatorWallhacks()
+        {
+            if (predatorOverlayCam != null)
+            {
+                Destroy(predatorOverlayCam.gameObject);
+                predatorOverlayCam = null;
+            }
+            predatorOverlayRenderer = null;
+            predatorAttachedCam = null;
+        }
+
+#if DEBUG
+        private void SetDebugWindowOpen(bool open)
+        {
+            IsDebugWindowOpen = open;
+
+            if (InputManager.inputActions != null)
+            {
+                var player = InputManager.inputActions.Player;
+                if (open)
+                {
+                    player.LeftClick.Disable();
+                    player.RightClick.Disable();
+                    player.FireHold.Disable();
+                    player.Zoom.Disable();
+                    player.ChangeWeapon.Disable();
+                    player.Drop.Disable();
+                    player.Interact.Disable();
+                    player.Reload.Disable();
+                }
+                else
+                {
+                    player.LeftClick.Enable();
+                    player.RightClick.Enable();
+                    player.FireHold.Enable();
+                    player.Zoom.Enable();
+                    player.ChangeWeapon.Enable();
+                    player.Drop.Enable();
+                    player.Interact.Enable();
+                    player.Reload.Enable();
+                }
+            }
+
+            if (open)
+            {
+                Cursor.visible = true;
+                Cursor.lockState = CursorLockMode.None;
+            }
+            else if (draftsPending <= 0)
+            {
+                Cursor.visible = false;
+                Cursor.lockState = CursorLockMode.Locked;
+            }
+        }
+
+        private void GrantCardToLocalPlayer(int upgradeId, int count = 1)
+        {
+            int localPlayerId = GetLocalPlayerId();
+            if (localPlayerId == -1)
+            {
+                debugStatusMessage = "Cannot grant card: local player not found (not in a match).";
+                Logger.LogWarning($"[DebugGrant] {debugStatusMessage}");
+                return;
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                MyceliumNetwork.RPC(MOD_ID, nameof(RPC_ApplyChatUpgrade), ReliableType.Reliable, upgradeId, localPlayerId);
+            }
+
+            string countSuffix = count > 1 ? $" x{count}" : "";
+            if (UpgradeDatabase.TryGetValue(upgradeId, out UpgradeData card))
+            {
+                debugStatusMessage = $"Granted: {card.Title}{countSuffix} (#{upgradeId})";
+            }
+            else
+            {
+                debugStatusMessage = $"Granted card #{upgradeId}{countSuffix}";
+            }
+        }
+
+        private void ClearLocalPlayerCards(int upgradeId)
+        {
+            int localPlayerId = GetLocalPlayerId();
+            if (localPlayerId == -1)
+            {
+                debugStatusMessage = "Cannot clear cards: local player not found (not in a match).";
+                Logger.LogWarning($"[DebugClear] {debugStatusMessage}");
+                return;
+            }
+
+            MyceliumNetwork.RPC(MOD_ID, nameof(RPC_ClearPlayerCards), ReliableType.Reliable, upgradeId, localPlayerId);
+
+            if (upgradeId == -1)
+            {
+                debugStatusMessage = "Cleared ALL cards.";
+            }
+            else if (UpgradeDatabase.TryGetValue(upgradeId, out UpgradeData card))
+            {
+                debugStatusMessage = $"Cleared all stacks of: {card.Title} (#{upgradeId})";
+            }
+            else
+            {
+                debugStatusMessage = $"Cleared card #{upgradeId}";
+            }
+        }
+#endif
+
+        private void EnsureGuiStyles()
+        {
+            if (overlayBgTex == null)
+            {
+                overlayBgTex = new Texture2D(1, 1);
+                overlayBgTex.SetPixel(0, 0, new Color(0.06f, 0.06f, 0.09f, 0.88f));
+                overlayBgTex.Apply();
+            }
+
+            if (cardBgTex == null)
+            {
+                cardBgTex = new Texture2D(1, 1);
+                cardBgTex.SetPixel(0, 0, new Color(0.14f, 0.14f, 0.19f, 0.92f));
+                cardBgTex.Apply();
+            }
+
+            if (overlayBoxStyle == null)
+            {
+                overlayBoxStyle = new GUIStyle(GUI.skin.box);
+                overlayBoxStyle.normal.background = overlayBgTex;
+                overlayBoxStyle.padding = new RectOffset(14, 14, 12, 12);
+            }
+
+            if (cardBoxStyle == null)
+            {
+                cardBoxStyle = new GUIStyle(GUI.skin.box);
+                cardBoxStyle.normal.background = cardBgTex;
+                cardBoxStyle.padding = new RectOffset(10, 10, 8, 8);
+                cardBoxStyle.margin = new RectOffset(0, 0, 4, 4);
+            }
+
+            if (headerStyle == null)
+            {
+                headerStyle = new GUIStyle(GUI.skin.label);
+                headerStyle.fontSize = 18;
+                headerStyle.fontStyle = FontStyle.Bold;
+                headerStyle.normal.textColor = Color.white;
+                headerStyle.richText = true;
+            }
+
+            if (cardTitleStyle == null)
+            {
+                cardTitleStyle = new GUIStyle(GUI.skin.label);
+                cardTitleStyle.fontSize = 14;
+                cardTitleStyle.fontStyle = FontStyle.Bold;
+                cardTitleStyle.normal.textColor = Color.white;
+                cardTitleStyle.richText = true;
+                cardTitleStyle.wordWrap = true;
+            }
+
+            if (cardDescStyle == null)
+            {
+                cardDescStyle = new GUIStyle(GUI.skin.label);
+                cardDescStyle.fontSize = 12;
+                cardDescStyle.normal.textColor = new Color(0.85f, 0.85f, 0.88f, 1f);
+                cardDescStyle.wordWrap = true;
+            }
+
+            if (emptyStyle == null)
+            {
+                emptyStyle = new GUIStyle(GUI.skin.label);
+                emptyStyle.fontSize = 13;
+                emptyStyle.fontStyle = FontStyle.Italic;
+                emptyStyle.normal.textColor = new Color(0.7f, 0.7f, 0.75f, 1f);
+                emptyStyle.alignment = TextAnchor.MiddleCenter;
+            }
+        }
+
+        internal void HandleOnGUI()
+        {
+            if (!showCardOverlay && !IsDebugWindowOpen) return;
+
+            EnsureGuiStyles();
+
+            if (showCardOverlay)
+            {
+                DrawCardOverlay();
+            }
+
+#if DEBUG
+            if (IsDebugWindowOpen)
+            {
+                debugWindowRect = GUI.Window(DEBUG_WINDOW_ID, debugWindowRect, DrawDebugCardWindow, "DEV: Card Granter (F8)");
+            }
+#endif
+        }
+
+        private void DrawCardOverlay()
+        {
+            float panelWidth = Mathf.Min(420f, Screen.width - 40f);
+            float panelHeight = Mathf.Min(Screen.height - 80f, 680f);
+            Rect panelRect = new Rect(Screen.width - panelWidth - 20f, 40f, panelWidth, panelHeight);
+
+            int localPlayerId = GetLocalPlayerId();
+            List<int>? ownedIds = null;
+            if (localPlayerId != -1 && LobbyStats.TryGetValue(localPlayerId, out StraftatPlayerStats localStats))
+            {
+                ownedIds = localStats.acquiredCards;
+            }
+
+            int totalCards = ownedIds != null ? ownedIds.Count : 0;
+
+            GUILayout.BeginArea(panelRect, overlayBoxStyle);
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label($"YOUR CARDS ({totalCards})", headerStyle);
+            GUILayout.FlexibleSpace();
+            GUILayout.Label("<color=#AAAAAA>[F2]</color>", headerStyle);
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(6f);
+
+            if (ownedIds == null || ownedIds.Count == 0)
+            {
+                GUILayout.FlexibleSpace();
+                GUILayout.Label(localPlayerId == -1 ? "Not currently in a match." : "No cards acquired yet.", emptyStyle);
+                GUILayout.FlexibleSpace();
+            }
+            else
+            {
+                // Preserve acquisition order while grouping duplicate stacks
+                List<int> uniqueOrder = new List<int>();
+                Dictionary<int, int> counts = new Dictionary<int, int>();
+                foreach (int id in ownedIds)
+                {
+                    if (!counts.ContainsKey(id))
+                    {
+                        counts[id] = 1;
+                        uniqueOrder.Add(id);
+                    }
+                    else
+                    {
+                        counts[id]++;
+                    }
+                }
+
+                cardOverlayScroll = GUILayout.BeginScrollView(cardOverlayScroll);
+                foreach (int id in uniqueOrder)
+                {
+                    if (!UpgradeDatabase.TryGetValue(id, out UpgradeData card)) continue;
+
+                    int stackCount = counts[id];
+                    string rarityHex = ColorUtility.ToHtmlStringRGB(GetRarityColor(card.Rarity));
+                    string stackSuffix = stackCount > 1 ? $" <color=#FFD966>x{stackCount}</color>" : "";
+
+                    GUILayout.BeginVertical(cardBoxStyle);
+                    GUILayout.Label($"{card.Title}{stackSuffix}  <color=#{rarityHex}>[{GetRarityString(card.Rarity)}]</color>", cardTitleStyle);
+                    GUILayout.Label(card.Description, cardDescStyle);
+                    GUILayout.EndVertical();
+                }
+                GUILayout.EndScrollView();
+            }
+
+            GUILayout.EndArea();
+        }
+
+#if DEBUG
+        private void DrawDebugCardWindow(int windowId)
+        {
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Filter:", GUILayout.Width(42f));
+            debugSearchFilter = GUILayout.TextField(debugSearchFilter ?? "");
+            if (GUILayout.Button("Clear", GUILayout.Width(52f)))
+            {
+                debugSearchFilter = "";
+            }
+            if (GUILayout.Button("Close", GUILayout.Width(56f)))
+            {
+                SetDebugWindowOpen(false);
+            }
+            GUILayout.EndHorizontal();
+
+            int localPlayerId = GetLocalPlayerId();
+            Dictionary<int, int> ownedCounts = new Dictionary<int, int>();
+            int ownedTotal = 0;
+            if (localPlayerId != -1 && LobbyStats.TryGetValue(localPlayerId, out StraftatPlayerStats localStats))
+            {
+                ownedTotal = localStats.acquiredCards.Count;
+                foreach (int cid in localStats.acquiredCards)
+                {
+                    if (!ownedCounts.ContainsKey(cid)) ownedCounts[cid] = 1;
+                    else ownedCounts[cid]++;
+                }
+            }
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label(localPlayerId != -1
+                ? $"Local Player ID: {localPlayerId} (Owned: {ownedTotal})"
+                : "Not in a match (Local Player ID unavailable).");
+            GUILayout.FlexibleSpace();
+            if (GUILayout.Button("Trigger Shadow Assassin", GUILayout.Width(165f), GUILayout.Height(22f)))
+            {
+                if (localPlayerId == -1)
+                {
+                    debugStatusMessage = "Cannot trigger Shadow Assassin: local player not found.";
+                }
+                else
+                {
+                    MyceliumNetwork.RPC(MOD_ID, nameof(RPC_DebugTriggerShadowAssassin), ReliableType.Reliable, localPlayerId);
+                    debugStatusMessage = "Triggered Shadow Assassin (5s invis + speed).";
+                }
+            }
+            if (GUILayout.Button("Clear All", GUILayout.Width(80f), GUILayout.Height(22f)))
+            {
+                ClearLocalPlayerCards(-1);
+            }
+            GUILayout.EndHorizontal();
+
+            GUILayout.Space(4f);
+
+            string filter = (debugSearchFilter ?? "").Trim();
+            debugWindowScroll = GUILayout.BeginScrollView(debugWindowScroll);
+
+            foreach (var kvp in UpgradeDatabase.OrderBy(k => k.Key))
+            {
+                int id = kvp.Key;
+                UpgradeData card = kvp.Value;
+
+                if (!string.IsNullOrEmpty(filter))
+                {
+                    bool matches = card.Title.IndexOf(filter, System.StringComparison.OrdinalIgnoreCase) >= 0
+                        || card.Description.IndexOf(filter, System.StringComparison.OrdinalIgnoreCase) >= 0
+                        || GetRarityString(card.Rarity).IndexOf(filter, System.StringComparison.OrdinalIgnoreCase) >= 0
+                        || id.ToString().Contains(filter);
+                    if (!matches) continue;
+                }
+
+                string rarityHex = ColorUtility.ToHtmlStringRGB(GetRarityColor(card.Rarity));
+                string ownedBadge = ownedCounts.TryGetValue(id, out int count) ? $" <color=#FFD966>(x{count})</color>" : "";
+
+                GUILayout.BeginVertical(cardBoxStyle);
+                GUILayout.BeginHorizontal();
+                GUILayout.Label($"<b>#{id} {card.Title}</b>{ownedBadge}  <color=#{rarityHex}>[{GetRarityString(card.Rarity)}]</color>", cardTitleStyle);
+                if (GUILayout.Button("Grant", GUILayout.Width(54f), GUILayout.Height(24f)))
+                {
+                    GrantCardToLocalPlayer(id, 1);
+                }
+                if (GUILayout.Button("Grant x10", GUILayout.Width(74f), GUILayout.Height(24f)))
+                {
+                    GrantCardToLocalPlayer(id, 10);
+                }
+                if (GUILayout.Button("Clear", GUILayout.Width(52f), GUILayout.Height(24f)))
+                {
+                    ClearLocalPlayerCards(id);
+                }
+                GUILayout.EndHorizontal();
+                GUILayout.Label(card.Description, cardDescStyle);
+                GUILayout.EndVertical();
+            }
+
+            GUILayout.EndScrollView();
+
+            if (!string.IsNullOrEmpty(debugStatusMessage))
+            {
+                GUILayout.Space(4f);
+                GUILayout.Label(debugStatusMessage);
+            }
+
+            GUI.DragWindow(new Rect(0f, 0f, 10000f, 22f));
+        }
+#endif
+
+    }
+
+    [HarmonyPatch(typeof(PlayerPickup), "SwitchWeapons")]
+    public class BlockWeaponSwitchInDebugPatch
+    {
+        static bool Prefix()
+        {
+            return !Plugin.IsDebugWindowOpen;
+        }
     }
 
     [HarmonyPatch(typeof(MatchChat), "Update")]
@@ -1126,32 +2171,66 @@ namespace StraftatRoundsMod
                 }
             }
 
-            // --- 2. SERVER-SIDE STATS & TIMERS ---
+            // --- 2. STATS & TIMERS (SERVER + LOCAL OWNER CLIENT) ---
             if (pv != null && pv.sync___get_value_playerClient() != null)
             {
                 int pid = pv.sync___get_value_playerClient().PlayerId;
                 if (!Plugin.LobbyStats.ContainsKey(pid)) Plugin.LobbyStats[pid] = new StraftatPlayerStats();
                 StraftatPlayerStats stats = Plugin.LobbyStats[pid];
 
-                if (InstanceFinder.IsServer)
+                if (InstanceFinder.IsServer || __instance.IsOwner)
                 {
-                    stats.roundTimer += Time.deltaTime;
-                    if (stats.tasteOfBloodTimer > 0) stats.tasteOfBloodTimer -= Time.deltaTime;
-                    if (stats.shadowAssassinTimer > 0) stats.shadowAssassinTimer -= Time.deltaTime;
-                    
-                    if (stats.frozenTimer > 0) stats.frozenTimer -= Time.deltaTime;
-                    if (stats.reactiveArmorSlowTimer > 0) stats.reactiveArmorSlowTimer -= Time.deltaTime;
+                    bool isTakeActive = Plugin.draftsPending <= 0
+                        && !__instance.startOfRound
+                        && (PauseManager.Instance == null || !PauseManager.Instance.startRound)
+                        && (GameManager.Instance == null || !GameManager.Instance.sync___get_value_roundWasWon());
 
-                    if (stats.growingPowerUpgrades > 0)
+                    if (isTakeActive)
                     {
-                        stats.growingPowerTimer += Time.deltaTime;
-                        if (stats.growingPowerTimer >= 15f) { stats.growingPowerStacks++; stats.growingPowerTimer = 0f; }
-                    }
+                        stats.roundTimer += Time.deltaTime;
+                        if (stats.tasteOfBloodTimer > 0) stats.tasteOfBloodTimer -= Time.deltaTime;
+                        if (stats.frozenTimer > 0) stats.frozenTimer -= Time.deltaTime;
+                        if (stats.reactiveArmorSlowTimer > 0) stats.reactiveArmorSlowTimer -= Time.deltaTime;
 
-                    if (stats.demonicPactStacks > 0)
-                    {
-                        PlayerHealth ph = __instance.GetComponent<PlayerHealth>();
-                        if (ph != null) ph.sync___set_value_health(ph.sync___get_value_health() - (5f * stats.demonicPactStacks * Time.deltaTime), true);
+                        if (stats.goblinStacks > 0)
+                        {
+                            bool isSlidingNow = Plugin.IsPlayerSliding(__instance);
+                            bool isMovingHoriz = __instance.isWalking
+                                || (__instance.characterController != null
+                                    && new Vector2(__instance.characterController.velocity.x, __instance.characterController.velocity.z).sqrMagnitude > 0.05f);
+
+                            if (__instance.isCrouching && !isSlidingNow && isMovingHoriz)
+                            {
+                                stats.goblinCrouchTimer += Time.deltaTime;
+                            }
+                            else
+                            {
+                                stats.goblinCrouchTimer = 0f;
+                            }
+                        }
+                        else
+                        {
+                            stats.goblinCrouchTimer = 0f;
+                        }
+
+                        if (stats.growingPowerUpgrades > 0)
+                        {
+                            stats.growingPowerTimer += Time.deltaTime;
+                            if (stats.growingPowerTimer >= 8f) { stats.growingPowerStacks++; stats.growingPowerTimer = 0f; }
+                        }
+
+                        if (InstanceFinder.IsServer && stats.predatorStacks > 0 && stats.roundTimer > 15f && !stats.predatorTriggered)
+                        {
+                            stats.predatorTriggered = true;
+                            int clipIndex = UnityEngine.Random.Range(0, 2);
+                            MyceliumNetwork.RPC(Plugin.MOD_ID, nameof(Plugin.RPC_PlayPredatorVoice), ReliableType.Reliable, clipIndex);
+                        }
+
+                        if (InstanceFinder.IsServer && stats.demonicPactStacks > 0)
+                        {
+                            PlayerHealth ph = __instance.GetComponent<PlayerHealth>();
+                            if (ph != null) ph.sync___set_value_health(ph.sync___get_value_health() - (0.4f * stats.demonicPactStacks * Time.deltaTime), true);
+                        }
                     }
 
                     Plugin.ApplyStatsToBody(__instance, stats);
@@ -1175,7 +2254,7 @@ namespace StraftatRoundsMod
 
                     if (Plugin.LobbyStats.TryGetValue(targetPid, out StraftatPlayerStats targetStats))
                     {
-                        float targetScale = Mathf.Clamp(1.0f + (targetStats.maxHealthBonusPercent * 0.2f), 0.4f, 2.5f);
+                        float targetScale = Mathf.Clamp(1.0f + ((targetStats.maxHealthMultiplier - 1.0f) * 0.2f), 0.4f, 2.5f);
                         if (Mathf.Abs(targetPv.transform.localScale.x - targetScale) > 0.01f)
                         {
                             targetPv.transform.localScale = new Vector3(targetScale, targetScale, targetScale);
@@ -1184,10 +2263,10 @@ namespace StraftatRoundsMod
                 }
             }
 
-            // --- 4. DRAFT FREEZE LOGIC ---
+            // --- 4. DRAFT FREEZE / DEBUG WINDOW LOGIC ---
             if (!__instance.IsOwner) return true;
 
-            if (Plugin.draftsPending > 0)
+            if (Plugin.draftsPending > 0 || Plugin.IsDebugWindowOpen)
             {
                 Cursor.visible = true;
                 Cursor.lockState = CursorLockMode.None;
@@ -1230,7 +2309,7 @@ namespace StraftatRoundsMod
                     }
                 }
 
-                if (attackerStats.tasteOfBloodUpgrades > 0) attackerStats.tasteOfBloodTimer = 3f;
+                if (attackerStats.tasteOfBloodUpgrades > 0) attackerStats.tasteOfBloodTimer = 4f;
 
                 // Apply Freezing Strikes to victim
                 if (attackerStats.freezingStrikesStacks > 0)
@@ -1274,7 +2353,11 @@ namespace StraftatRoundsMod
                                     if (killerHealth != null) killerHealth.sync___set_value_health(Mathf.Min(killerHealth.sync___get_value_health() + (100f * killerStats.triumphStacks), killerHealth.fullHealth), true);
                                 }
 
-                                if (killerStats.shadowAssassinStacks > 0) killerStats.shadowAssassinTimer += (3f * killerStats.shadowAssassinStacks);
+                                if (killerStats.shadowAssassinStacks > 0)
+                                {
+                                    killerStats.shadowAssassinTimer += (5f * killerStats.shadowAssassinStacks);
+                                    MyceliumNetwork.RPC(Plugin.MOD_ID, nameof(Plugin.RPC_SyncShadowAssassinTimer), ReliableType.Reliable, killerId, killerStats.shadowAssassinTimer);
+                                }
                             }
                         }
                     }
@@ -1357,7 +2440,7 @@ namespace StraftatRoundsMod
                 {
                     if (UnityEngine.Random.value > (0.7f - (0.1f * stats.reactiveArmorStacks)))
                     {
-                        Plugin.TriggerCustomExplosion(__instance.transform.position, __instance.gameObject, 5f, 10f);
+                        Plugin.TriggerCustomExplosion(__instance.transform.position, __instance.gameObject, 5f, 4f);
                         stats.reactiveArmorSlowTimer = 2f;
                     }
                 }
@@ -1378,7 +2461,7 @@ namespace StraftatRoundsMod
             {
                 StraftatPlayerStats stats = Plugin.LobbyStats[pid];
                 factor *= Mathf.Pow(0.5f, stats.leadBootsUpgrades);
-                factor *= (1.0f + stats.knockbackTakenPercent);
+                factor *= stats.knockbackTakenMultiplier;
             }
         }
     }
@@ -1450,11 +2533,17 @@ namespace StraftatRoundsMod
                 stats.phoenixActive = stats.phoenixUpgrades;
                 stats.growingPowerStacks = 0;
                 stats.roundTimer = 0f;
+                stats.predatorTriggered = false;
                 stats.tasteOfBloodTimer = 0f;
+                if (stats.shadowAssassinTimer > 0f)
+                {
+                    MyceliumNetwork.RPC(Plugin.MOD_ID, nameof(Plugin.RPC_SyncShadowAssassinTimer), ReliableType.Reliable, pid, 0f);
+                }
                 stats.shadowAssassinTimer = 0f;
                 stats.startingWeaponSpawned = false; 
                 stats.frozenTimer = 0f;
                 stats.reactiveArmorSlowTimer = 0f;
+                stats.goblinCrouchTimer = 0f;
 
                 Plugin.ApplyStatsToBody(__instance.player, stats);
                 
@@ -1492,33 +2581,39 @@ namespace StraftatRoundsMod
 
                 WeaponBaseStats baseStats = Plugin.BaseGunStats[gunId];
                 float currentSpeed = __instance.playerController.GetComponent<CharacterController>().velocity.magnitude;
-                
-                float dynamicDamage = stats.damageBonusPercent;
-                if (stats.goblinStacks > 0 && __instance.playerController.isCrouching) dynamicDamage += (0.25f * stats.goblinStacks);
-                if (stats.tomClancyStacks > 0 && __instance.playerController.isLeaning) dynamicDamage += (0.60f * stats.tomClancyStacks);
-                if (stats.speedDemonStacks > 0 && currentSpeed > 10f) dynamicDamage += (currentSpeed * 0.05f * stats.speedDemonStacks);
-                if (currentSpeed < 0.1f) dynamicDamage += stats.sniperDamageBonusPercent;
-                if (currentSpeed > 8f) dynamicDamage += stats.runAndGunDamageBonusPercent;
-                if (stats.growingPowerUpgrades > 0) dynamicDamage += (0.15f * stats.growingPowerStacks * stats.growingPowerUpgrades);
 
-                float dynamicFireRate = stats.fireRateBonusPercent;
-                if (stats.tasteOfBloodTimer > 0) dynamicFireRate += (0.25f * stats.tasteOfBloodUpgrades);
-                if (stats.lastStandStacks > 0 && __instance.playerController.GetComponent<PlayerHealth>().sync___get_value_health() <= (__instance.playerController.GetComponent<PlayerHealth>().fullHealth * 0.25f)) dynamicFireRate += (0.5f * stats.lastStandStacks);
-                if (stats.growingPowerUpgrades > 0) dynamicFireRate += (0.15f * stats.growingPowerStacks * stats.growingPowerUpgrades);
+                float dynamicDamageMult = stats.damageMultiplier;
+                if (Plugin.IsGoblinActive(__instance.playerController, stats)) dynamicDamageMult *= Mathf.Pow(1.25f, stats.goblinStacks);
+                if (stats.tomClancyStacks > 0 && __instance.playerController.isLeaning) dynamicDamageMult *= Mathf.Pow(1.35f, stats.tomClancyStacks);
+                if (stats.speedDemonStacks > 0 && currentSpeed > 10f) dynamicDamageMult *= Mathf.Pow(1.0f + ((currentSpeed - 10f) * 0.05f), stats.speedDemonStacks);
+                if (currentSpeed < 0.1f) dynamicDamageMult *= stats.sniperDamageMultiplier;
+                if (currentSpeed > 8f) dynamicDamageMult *= stats.runAndGunDamageMultiplier;
+                if (stats.growingPowerUpgrades > 0) dynamicDamageMult *= Mathf.Pow(1.15f, stats.growingPowerStacks * stats.growingPowerUpgrades);
 
-                __instance.timeBetweenFire = baseStats.timeBetweenFire / (1.0f + dynamicFireRate);
-                __instance.damage = baseStats.damage * (1.0f + dynamicDamage);
-                __instance.headMultiplier = baseStats.headMultiplier * (1.0f + stats.headshotBonusPercent);
+                float dynamicFireRateMult = stats.fireRateMultiplier;
+                if (Plugin.IsGoblinActive(__instance.playerController, stats)) dynamicFireRateMult *= Mathf.Pow(1.25f, stats.goblinStacks);
+                if (stats.tasteOfBloodTimer > 0) dynamicFireRateMult *= Mathf.Pow(1.50f, stats.tasteOfBloodUpgrades);
+                if (stats.lastStandStacks > 0 && __instance.playerController.GetComponent<PlayerHealth>().sync___get_value_health() <= (__instance.playerController.GetComponent<PlayerHealth>().fullHealth * 0.25f)) dynamicFireRateMult *= Mathf.Pow(1.50f, stats.lastStandStacks);
+                if (stats.growingPowerUpgrades > 0) dynamicFireRateMult *= Mathf.Pow(1.15f, stats.growingPowerStacks * stats.growingPowerUpgrades);
 
-                float spreadMult = Mathf.Max(0f, 1.0f + stats.recoilBonusPercent);
+                __instance.timeBetweenFire = baseStats.timeBetweenFire / Mathf.Clamp(dynamicFireRateMult, 0.1f, 10.0f);
+                __instance.damage = baseStats.damage * Mathf.Max(0.05f, dynamicDamageMult);
+                __instance.headMultiplier = baseStats.headMultiplier * stats.headshotMultiplier;
+
+                float spreadMult = Mathf.Max(0.05f, stats.recoilMultiplier);
                 __instance.minSpread = baseStats.minSpread * spreadMult;
                 __instance.maxSpread = baseStats.maxSpread * spreadMult;
                 Traverse.Create(__instance).Field("recoil").SetValue(baseStats.recoil * spreadMult);
 
-                if (InstanceFinder.IsServer && !baseStats.ammoBuffed && stats.ammoBonusPercent > 0.0f)
+                if (__instance.inRightHand && stats.extraWallJumps > 0)
+                {
+                    __instance.playerController.maxWallJumps = __instance.maxWallJumps + stats.extraWallJumps;
+                }
+
+                if (InstanceFinder.IsServer && !baseStats.ammoBuffed && stats.ammoMultiplier != 1.0f)
                 {
                     int currentAmmo = __instance.sync___get_value_currentAmmo();
-                    if (currentAmmo > 0) __instance.sync___set_value_currentAmmo(Mathf.RoundToInt(currentAmmo * (1.0f + stats.ammoBonusPercent)), true);
+                    if (currentAmmo > 0) __instance.sync___set_value_currentAmmo(Mathf.RoundToInt(currentAmmo * stats.ammoMultiplier), true);
                     baseStats.ammoBuffed = true;
                 }
             }
@@ -1629,6 +2724,60 @@ namespace StraftatRoundsMod
             if (__instance.transform.parent == null || __instance.isTaken)
             {
                 __instance.dispenserStart = true;
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(PlayerPickup), "Update")]
+    public class PlayerPickupWallJumpPatch
+    {
+        static void Postfix(PlayerPickup __instance)
+        {
+            if (!__instance.IsOwner || __instance.sync___get_value_hasObjectInHand()) return;
+
+            FirstPersonController fpc = __instance.GetComponent<FirstPersonController>();
+            if (fpc == null) return;
+
+            PlayerValues pv = __instance.GetComponent<PlayerValues>();
+            if (pv == null || pv.sync___get_value_playerClient() == null) return;
+
+            int pid = pv.sync___get_value_playerClient().PlayerId;
+            if (Plugin.LobbyStats.TryGetValue(pid, out StraftatPlayerStats stats) && stats.extraWallJumps > 0)
+            {
+                fpc.maxWallJumps = 1 + stats.extraWallJumps;
+            }
+        }
+    }
+
+    [HarmonyPatch(typeof(PlayerSetup), "OnStartClient")]
+    public class ClientRespawnResetPatch
+    {
+        static void Postfix(PlayerSetup __instance)
+        {
+            if (InstanceFinder.IsServer || !__instance.IsOwner) return;
+
+            PlayerValues pv = __instance.GetComponent<PlayerValues>();
+            if (pv == null || pv.sync___get_value_playerClient() == null) return;
+
+            int pid = pv.sync___get_value_playerClient().PlayerId;
+            if (Plugin.LobbyStats.TryGetValue(pid, out StraftatPlayerStats stats))
+            {
+                stats.growingPowerStacks = 0;
+                stats.growingPowerTimer = 0f;
+                stats.roundTimer = 0f;
+                stats.predatorTriggered = false;
+                stats.tasteOfBloodTimer = 0f;
+                if (stats.shadowAssassinTimer > 0f)
+                {
+                    MyceliumNetwork.RPC(Plugin.MOD_ID, nameof(Plugin.RPC_SyncShadowAssassinTimer), ReliableType.Reliable, pid, 0f);
+                }
+                stats.shadowAssassinTimer = 0f;
+                stats.frozenTimer = 0f;
+                stats.reactiveArmorSlowTimer = 0f;
+                stats.goblinCrouchTimer = 0f;
+
+                FirstPersonController fpc = __instance.GetComponent<FirstPersonController>();
+                if (fpc != null) Plugin.ApplyStatsToBody(fpc, stats);
             }
         }
     }
